@@ -1,0 +1,224 @@
+#
+# <https://github.com/crackself/auto_work>
+# Copyright (C) 2024 crackself
+#
+name: OpenWrt_Image_Builder_For_x86-64
+
+on:
+  workflow_dispatch:  # 允许手动触发工作流
+    inputs:
+      use_upstream_mosdns_binary:
+        description: '用 IrineSistiana/mosdns 最新 Release 替换 /usr/bin/mosdns（默认关闭，推荐保留 sbwml 含 stats_api 补丁的核心）'
+        required: false
+        type: boolean
+        default: false
+  # schedule:
+  #   每周一凌晨 3:00 执行
+  #   - cron: 00 03 * * 1
+
+jobs:
+  Build_Openwrt:
+    name: 快速生成OpenWrt x86_64 固件
+    runs-on: ubuntu-24.04
+    # https://github.com/actions/runner-images#available-images
+    if: github.event.repository.owner.id == github.event.sender.id
+
+    steps:
+      - name: 检测最新稳定版版本号
+        run: |
+          # 通过curl查找最新版本号
+          stable_version=$(curl -fsSL https://downloads.openwrt.org/ | grep -oP '(?<=releases/)[^/]+(?=/targets)' | head -n 1)
+
+          echo "The latest stable OpenWrt version is: $stable_version"
+
+          # 将版本号存入 GitHub Actions 环境变量
+          echo "LATEST_STABLE_OPENWRT_VERSION=$stable_version" >> "$GITHUB_ENV"
+
+      - name: 显示最新版本号
+        run: |
+          echo "The latest stable OpenWrt version is ${{ env.LATEST_STABLE_OPENWRT_VERSION }}"
+
+      - name: 磁盘空间清理
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          # 获取所有镜像的 ID
+          images=$(docker images -q)
+
+          # 检查镜像列表是否为空
+          if [ -n "$images" ]; then
+              echo "Removing Docker images..."
+              docker rmi -f $images
+          else
+              echo "No Docker images to remove."
+          fi
+
+          sudo rm -rf /usr/share/dotnet /etc/mysql /etc/php /usr/local/lib/android
+          sudo -E apt-get -y purge azure-cli ghc* zulu* hhvm llvm* firefox google* dotnet* powershell openjdk* adoptopenjdk* mysql* php* mongodb* moby* snapd* || true
+
+      - name: 安装依赖工具包
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get update
+          sudo -E apt-get -y install build-essential clang flex bison g++ gawk gcc-multilib g++-multilib gettext git libncurses5-dev libssl-dev python3-setuptools rsync swig unzip zlib1g-dev file wget curl zstd qemu-utils genisoimage
+          sudo -E apt-get -y autoremove --purge
+          sudo -E apt-get clean
+
+          echo "显示磁盘使用情况"
+          df -h
+
+      - name: Git获取源码
+        uses: actions/checkout@v4
+        # 使用说明https://github.com/actions/checkout
+        with:
+          # 指定分支 留空使用默认分支
+          ref: ''
+
+      - name: 下载Image Builder工具
+        run: |
+          # 根据版本检测压缩文件后缀，24.10版起为.tar.zst
+          echo "Determining the correct file extension..."
+
+          # 解析主版本号和次版本号
+          major_version=$(echo "${{ env.LATEST_STABLE_OPENWRT_VERSION }}" | cut -d'.' -f1)
+          minor_version=$(echo "${{ env.LATEST_STABLE_OPENWRT_VERSION }}" | cut -d'.' -f2)
+
+          # 判断 OpenWrt 版本是否 >= 24.10
+          if [ "$major_version" -gt 24 ] || { [ "$major_version" -eq 24 ] && [ "$minor_version" -ge 10 ]; }; then
+              EXT="tar.zst"
+          else
+              EXT="tar.xz"
+          fi
+
+          # 将 EXT 写入到 GitHub Actions 的环境变量
+          echo "EXT=$EXT" >> "$GITHUB_ENV"
+
+          echo "Downloading Image_Builder with extension: $EXT"
+          wget "https://downloads.openwrt.org/releases/${{ env.LATEST_STABLE_OPENWRT_VERSION }}/targets/x86/64/openwrt-imagebuilder-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-x86-64.Linux-x86_64.$EXT"
+
+          # 确保文件已成功下载
+          ls -lh "openwrt-imagebuilder-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-x86-64.Linux-x86_64.$EXT"
+
+      - name: 解压Image Builder
+        run: |
+          # 解压ImageBuilder压缩文件
+          echo "Untar Image_Builder tar file"
+          if [ "$EXT" == "tar.zst" ]; then
+              tar -I zstd -x -f "openwrt-imagebuilder-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-x86-64.Linux-x86_64.$EXT"
+          elif [ "$EXT" == "tar.xz" ]; then
+              tar -J -x -f "openwrt-imagebuilder-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-x86-64.Linux-x86_64.$EXT"
+          else
+              echo "Unsupported EXT: $EXT"
+              exit 1
+          fi
+
+          rm "openwrt-imagebuilder-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-x86-64.Linux-x86_64.$EXT"
+
+          # 将文件路径存入 GitHub Actions 环境变量
+          echo "SOURCES_PATH=openwrt-imagebuilder-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-x86-64.Linux-x86_64" >> "$GITHUB_ENV"
+
+      - name: 准备Custom Files文件
+        run: |
+          mkdir -pv custom-files/etc/uci-defaults
+          pwd
+
+      - name: 复制OpenWrt系统初始化脚本
+        run: |
+          mv -v openwrt/99-custom custom-files/etc/uci-defaults/
+          ls -la custom-files/etc/uci-defaults
+
+      - name: 下载并集成 MosDNS 最新 Release
+        run: |
+          set -euo pipefail
+
+          # 自动识别 ImageBuilder 使用 apk (25.12+) 还是 opkg (24.10)
+          if [ -f "${{ env.SOURCES_PATH }}/repositories" ] || [ -x "${{ env.SOURCES_PATH }}/staging_dir/host/bin/apk" ]; then
+              MOSDNS_SDK="openwrt-25.12"
+              PKG_EXT="apk"
+          else
+              MOSDNS_SDK="openwrt-24.10"
+              PKG_EXT="ipk"
+          fi
+          echo "Detected package format: $PKG_EXT (SDK: $MOSDNS_SDK)"
+
+          # 1. 下载 sbwml/luci-app-mosdns 最新 Release（包含 geo2txt、v2ray-geoip、v2ray-geosite、mosdns、luci-app-mosdns、luci-i18n-mosdns-zh-cn）
+          MOSDNS_TARBALL="x86_64-${MOSDNS_SDK}.tar.gz"
+          MOSDNS_URL="https://github.com/sbwml/luci-app-mosdns/releases/latest/download/${MOSDNS_TARBALL}"
+          echo "Downloading ${MOSDNS_URL} ..."
+          curl -fSL --retry 3 "$MOSDNS_URL" -o "/tmp/${MOSDNS_TARBALL}"
+
+          mkdir -p /tmp/mosdns_pkgs "${{ env.SOURCES_PATH }}/packages"
+          tar -zxf "/tmp/${MOSDNS_TARBALL}" -C /tmp/mosdns_pkgs
+
+          # 复制所有预编译包到 ImageBuilder 本地 packages/ 目录
+          cp -fv /tmp/mosdns_pkgs/packages_ci/*."${PKG_EXT}" "${{ env.SOURCES_PATH }}/packages/"
+          echo "Local packages staged in ${{ env.SOURCES_PATH }}/packages/:"
+          ls -lh "${{ env.SOURCES_PATH }}/packages/"
+
+          # 2. 可选：用 IrineSistiana/mosdns 最新 Release 二进制替换 /usr/bin/mosdns
+          if [ "${{ inputs.use_upstream_mosdns_binary }}" = "true" ]; then
+              echo "Downloading latest upstream IrineSistiana/mosdns binary (mosdns-linux-amd64.zip)..."
+              curl -fSL --retry 3 \
+                "https://github.com/IrineSistiana/mosdns/releases/latest/download/mosdns-linux-amd64.zip" \
+                -o /tmp/mosdns-upstream.zip
+              mkdir -p /tmp/mosdns_upstream custom-files/usr/bin
+              unzip -o /tmp/mosdns-upstream.zip -d /tmp/mosdns_upstream
+              install -m 0755 /tmp/mosdns_upstream/mosdns custom-files/usr/bin/mosdns
+              echo "Upstream mosdns binary version:"
+              custom-files/usr/bin/mosdns version || true
+          fi
+
+      - name: 设置预装软件包
+        run: |
+          # 获取删除列表+添加列表（自动过滤注释行和空行）
+          base_pkgs=$(cat openwrt/del_packages openwrt/add_packages | grep -Ev '^\s*(#|$)' | tr '\n' ' ')
+          mosdns_pkgs="geo2txt v2ray-geoip v2ray-geosite mosdns luci-app-mosdns luci-i18n-mosdns-zh-cn"
+
+          # 合并并去重
+          combined=$(printf '%s\n' $base_pkgs $mosdns_pkgs | awk '!seen[$0]++' | tr '\n' ' ')
+          echo "PACKAGES=$combined" >> "$GITHUB_ENV"
+
+      - name: 显示预装软件明细
+        run: |
+          echo "Combined packages:"
+          echo "$PACKAGES"
+
+      - name: 修改OpenWrt系统配置文件
+        run: |
+          mv openwrt/modify_config.sh "${{ env.SOURCES_PATH }}/"
+          cd "${{ env.SOURCES_PATH }}"
+          bash modify_config.sh
+
+      - name: 生成固件中...
+        run: |
+          cd "${{ env.SOURCES_PATH }}"
+          make image PACKAGES="${{ env.PACKAGES }}" FILES="../custom-files"
+          echo "Generate Completed"
+
+      - name: 校验 MosDNS 是否成功打包进固件
+        run: |
+          set -euo pipefail
+          manifest=$(find "${{ env.SOURCES_PATH }}/bin/targets" -type f -name "*.manifest" | head -n 1)
+          echo "Inspecting manifest: $manifest"
+          grep -E '^(mosdns|luci-app-mosdns|luci-i18n-mosdns-zh-cn|geo2txt|v2ray-geoip|v2ray-geosite)[[:space:]]' "$manifest"
+          grep -qE '^luci-app-mosdns[[:space:]]' "$manifest"
+          grep -qE '^mosdns[[:space:]]' "$manifest"
+
+      - name: 创建Artifact附件
+        run: |
+          mkdir -p artifact/firmware artifact/package artifact/buildinfo
+          mv -fv $(find "${{ env.SOURCES_PATH }}/bin/targets" -type f \( -name "*.buildinfo" -o -name "*.manifest" \)) artifact/buildinfo/
+          mv -fv $(find "${{ env.SOURCES_PATH }}/bin/targets" -type f) artifact/firmware/
+
+      - name: 上传构建信息文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt_buildinfo
+          path: artifact/buildinfo/
+
+      - name: 上传固件文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenWrt-${{ env.LATEST_STABLE_OPENWRT_VERSION }}-Firmware_x86-64
+          path: artifact/firmware
