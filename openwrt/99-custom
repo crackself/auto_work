@@ -19,7 +19,14 @@ uci -q batch << EOI
   commit network
   # uci命令结束
   EOI
+
   # 重启网络
   /etc/init.d/dnsmasq restart
   /etc/init.d/network reload
-EOF
+
+  # 将 BBR 配置追加到 sysctl.conf 文件末尾
+  echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
+  echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
+
+  # 使配置立即生效
+  sysctl -p /etc/sysctl.conf
