@@ -55,6 +55,8 @@ ip6tables-mod-nat
 
 kmod-tcp-bbr
 
+kmod-sched
+
 adguardhome
 luci-app-adguardhome
 
