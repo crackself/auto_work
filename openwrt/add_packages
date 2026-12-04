@@ -45,6 +45,9 @@ kmod-nf-nathelper
 kmod-nft-offload
 kmod-nf-ipt6
 
+kmod-nfnetlink-queue
+kmod-nft-queue
+
 iptables-nft
 iptables-mod-filter
 iptables-mod-ipmark
