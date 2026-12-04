@@ -65,7 +65,7 @@ jobs:
           df -h
 
       - name: Git获取源码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         # 使用说明https://github.com/actions/checkout
         with:
           # 指定分支 留空使用默认分支
