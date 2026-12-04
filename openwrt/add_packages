@@ -5,6 +5,8 @@ curl
 wget-ssl
 wpad-openssl
 
+openssh-sftp-server
+
 luci
 luci-i18n-base-zh-cn
 #luci-theme-material
@@ -89,7 +91,7 @@ vnstat2
 luci-app-vnstat2
 luci-i18n-vnstat2-zh-cn
 
-netdata
+#netdata
 
 nlbwmon
 luci-app-nlbwmon
@@ -109,5 +111,3 @@ luci-i18n-natmap-zh-cn
 #smartdns
 #luci-app-smartdns
 #luci-i18n-smartdns-zh-cn
-
-openssh-sftp-server
