@@ -53,6 +53,8 @@ ip6tables-extra
 ip6tables-nft
 ip6tables-mod-nat
 
+kmod-tcp-bbr
+
 adguardhome
 luci-app-adguardhome
 
