@@ -60,7 +60,11 @@ ip6tables-mod-nat
 
 kmod-tcp-bbr
 
+netifyd
+
 kmod-sched
+kmod-sched-core
+kmod-sched-bpf
 
 adguardhome
 luci-app-adguardhome
