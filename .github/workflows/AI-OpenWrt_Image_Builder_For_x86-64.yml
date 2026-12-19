@@ -200,15 +200,53 @@ jobs:
           echo "momo packages staged in ${{ env.SOURCES_PATH }}/packages/:"
           ls -lh "${{ env.SOURCES_PATH }}/packages/" | grep -E 'momo|luci-app-momo' || true
 
+      - name: 下载并集成 luci-app-appflow 最新 Release
+        run: |
+          set -euo pipefail
+
+          # 仅 OpenWrt 25.12+ (apk) 支持
+          if [ -f "${{ env.SOURCES_PATH }}/repositories" ] || [ -x "${{ env.SOURCES_PATH }}/staging_dir/host/bin/apk" ]; then
+              echo "OpenWrt 25.12+ detected, downloading luci-app-appflow..."
+          else
+              echo "OpenWrt < 25.12 detected, skip luci-app-appflow (only provides .apk)"
+              exit 0
+          fi
+
+          mkdir -p "${{ env.SOURCES_PATH }}/packages" /tmp/appflow_pkgs
+
+          # 通过 GitHub API 获取最新 release 的 apk 资源
+          ASSETS=$(curl -fsSL "https://api.github.com/repos/VolanticSystems/luci-app-appflow/releases/latest")
+
+          # 主包
+          MAIN_URL=$(echo "$ASSETS" | python3 -c "import sys,json; a=json.load(sys.stdin); print(next(x['browser_download_url'] for x in a['assets'] if x['name'].startswith('luci-app-appflow-') and x['name'].endswith('.apk') and 'icons' not in x['name']))")
+          MAIN_NAME=$(basename "$MAIN_URL")
+          echo "Downloading $MAIN_URL ..."
+          curl -fSL --retry 3 "$MAIN_URL" -o "/tmp/appflow_pkgs/${MAIN_NAME}"
+          cp -fv "/tmp/appflow_pkgs/${MAIN_NAME}" "${{ env.SOURCES_PATH }}/packages/"
+
+          # 可选图标包（推荐一起装）
+          if ICONS_URL=$(echo "$ASSETS" | python3 -c "import sys,json; a=json.load(sys.stdin); print(next((x['browser_download_url'] for x in a['assets'] if 'icons' in x['name'] and x['name'].endswith('.apk')), ''))"); then
+              if [ -n "$ICONS_URL" ]; then
+                  ICONS_NAME=$(basename "$ICONS_URL")
+                  echo "Downloading icons $ICONS_URL ..."
+                  curl -fSL --retry 3 "$ICONS_URL" -o "/tmp/appflow_pkgs/${ICONS_NAME}"
+                  cp -fv "/tmp/appflow_pkgs/${ICONS_NAME}" "${{ env.SOURCES_PATH }}/packages/"
+              fi
+          fi
+
+          echo "appflow packages staged:"
+          ls -lh "${{ env.SOURCES_PATH }}/packages/" | grep -E 'appflow' || true
+
       - name: 设置预装软件包
         run: |
           # 获取删除列表+添加列表（自动过滤注释行和空行）
           base_pkgs=$(cat openwrt/del_packages openwrt/add_packages | grep -Ev '^\s*(#|$)' | tr '\n' ' ')
           mosdns_pkgs="geo2txt v2ray-geoip v2ray-geosite mosdns luci-app-mosdns luci-i18n-mosdns-zh-cn"
           momo_pkgs="momo luci-app-momo luci-i18n-momo-zh-cn"
+          appflow_pkgs="luci-app-appflow luci-app-appflow-icons netifyd"
 
           # 合并并去重
-          combined=$(printf '%s\n' $base_pkgs $mosdns_pkgs $momo_pkgs | awk '!seen[$0]++' | tr '\n' ' ')
+          combined=$(printf '%s\n' $base_pkgs $mosdns_pkgs $momo_pkgs $appflow_pkgs | awk '!seen[$0]++' | tr '\n' ' ')
           echo "PACKAGES=$combined" >> "$GITHUB_ENV"
 
       - name: 显示预装软件明细
@@ -245,6 +283,19 @@ jobs:
           grep -E '^(momo|luci-app-momo|luci-i18n-momo-zh-cn)[[:space:]]' "$manifest"
           grep -qE '^momo[[:space:]]' "$manifest"
           grep -qE '^luci-app-momo[[:space:]]' "$manifest"
+
+      - name: 校验 luci-app-appflow 是否成功打包进固件
+        run: |
+          set -euo pipefail
+          # 仅在 25.12+ 时校验
+          if [ ! -f "${{ env.SOURCES_PATH }}/repositories" ] && [ ! -x "${{ env.SOURCES_PATH }}/staging_dir/host/bin/apk" ]; then
+              echo "Skip appflow check on OpenWrt < 25.12"
+              exit 0
+          fi
+          manifest=$(find "${{ env.SOURCES_PATH }}/bin/targets" -type f -name "*.manifest" | head -n 1)
+          echo "Inspecting manifest: $manifest"
+          grep -E '^(luci-app-appflow|netifyd)[[:space:]]' "$manifest"
+          grep -qE '^luci-app-appflow[[:space:]]' "$manifest"
 
       - name: 创建Artifact附件
         run: |
