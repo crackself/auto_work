@@ -208,7 +208,7 @@ jobs:
           momo_pkgs="momo luci-app-momo luci-i18n-momo-zh-cn"
 
           # 合并并去重
-          combined=$(printf '%s\n' $base_pkgs $mosdns_pkgs | awk '!seen[$0]++' | tr '\n' ' ')
+          combined=$(printf '%s\n' $base_pkgs $mosdns_pkgs $momo_pkgs | awk '!seen[$0]++' | tr '\n' ' ')
           echo "PACKAGES=$combined" >> "$GITHUB_ENV"
 
       - name: 显示预装软件明细
