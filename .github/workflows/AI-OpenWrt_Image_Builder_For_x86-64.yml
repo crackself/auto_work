@@ -169,11 +169,43 @@ jobs:
               custom-files/usr/bin/mosdns version || true
           fi
 
+      - name: 下载并集成 OpenWrt-momo 最新 Release
+        run: |
+          set -euo pipefail
+
+          # 自动识别 ImageBuilder 使用 apk (25.12+) 还是 opkg (24.10)
+          if [ -f "${{ env.SOURCES_PATH }}/repositories" ] || [ -x "${{ env.SOURCES_PATH }}/staging_dir/host/bin/apk" ]; then
+              MOMO_SDK="openwrt-25.12"
+              PKG_EXT="apk"
+          else
+              MOMO_SDK="openwrt-24.10"
+              PKG_EXT="ipk"
+          fi
+          echo "Detected package format: $PKG_EXT (SDK: $MOMO_SDK)"
+
+          # 下载 nikkinikki-org/OpenWrt-momo 最新 Release 对应架构的包
+          MOMO_TARBALL="momo_x86_64-${MOMO_SDK}.tar.gz"
+          MOMO_URL="https://github.com/nikkinikki-org/OpenWrt-momo/releases/latest/download/${MOMO_TARBALL}"
+          echo "Downloading ${MOMO_URL} ..."
+          curl -fSL --retry 3 "$MOMO_URL" -o "/tmp/${MOMO_TARBALL}"
+
+          mkdir -p /tmp/momo_pkgs
+          tar -zxf "/tmp/${MOMO_TARBALL}" -C /tmp/momo_pkgs
+
+          # 把包复制到 ImageBuilder 本地 packages/ 目录
+          # 发布包里的结构通常是 packages/ 或直接是 .apk/.ipk
+          find /tmp/momo_pkgs -type f \( -name "*.${PKG_EXT}" -o -name "*.apk" -o -name "*.ipk" \) \
+            -exec cp -fv {} "${{ env.SOURCES_PATH }}/packages/" \;
+
+          echo "momo packages staged in ${{ env.SOURCES_PATH }}/packages/:"
+          ls -lh "${{ env.SOURCES_PATH }}/packages/" | grep -E 'momo|luci-app-momo' || true
+
       - name: 设置预装软件包
         run: |
           # 获取删除列表+添加列表（自动过滤注释行和空行）
           base_pkgs=$(cat openwrt/del_packages openwrt/add_packages | grep -Ev '^\s*(#|$)' | tr '\n' ' ')
           mosdns_pkgs="geo2txt v2ray-geoip v2ray-geosite mosdns luci-app-mosdns luci-i18n-mosdns-zh-cn"
+          momo_pkgs="momo luci-app-momo luci-i18n-momo-zh-cn"
 
           # 合并并去重
           combined=$(printf '%s\n' $base_pkgs $mosdns_pkgs | awk '!seen[$0]++' | tr '\n' ' ')
@@ -204,6 +236,15 @@ jobs:
           grep -E '^(mosdns|luci-app-mosdns|luci-i18n-mosdns-zh-cn|geo2txt|v2ray-geoip|v2ray-geosite)[[:space:]]' "$manifest"
           grep -qE '^luci-app-mosdns[[:space:]]' "$manifest"
           grep -qE '^mosdns[[:space:]]' "$manifest"
+
+      - name: 校验 OpenWrt-momo 是否成功打包进固件
+        run: |
+          set -euo pipefail
+          manifest=$(find "${{ env.SOURCES_PATH }}/bin/targets" -type f -name "*.manifest" | head -n 1)
+          echo "Inspecting manifest: $manifest"
+          grep -E '^(momo|luci-app-momo|luci-i18n-momo-zh-cn)[[:space:]]' "$manifest"
+          grep -qE '^momo[[:space:]]' "$manifest"
+          grep -qE '^luci-app-momo[[:space:]]' "$manifest"
 
       - name: 创建Artifact附件
         run: |
